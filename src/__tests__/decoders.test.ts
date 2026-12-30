@@ -49,6 +49,19 @@ const PDA = new PublicKey('GzdRn2tjuhDNLvg5U1gr1fyJDBVj9iAGJxM14qwkF6jD');
 const HASH_BYTES = Uint8Array.from({ length: 32 }, (_, index) => index + 1);
 const HASH_HEX = Buffer.from(HASH_BYTES).toString('hex');
 
+/** Revision-5 lock used 16 reserved bytes; the republished 0.12.0 SDK uses 7. */
+function reservedBytes(encode: (reserved: Uint8Array) => unknown): Uint8Array {
+  for (const size of [16, 7]) {
+    try {
+      encode(new Uint8Array(size));
+      return new Uint8Array(size);
+    } catch {
+      // try the other published layout
+    }
+  }
+  return new Uint8Array(7);
+}
+
 // -- TaskJobSpec ---------------------------------------------------------------
 
 function encodeJobSpec(overrides: Partial<Parameters<ReturnType<typeof getTaskJobSpecEncoder>['encode']>[0]> = {}): Buffer {
@@ -107,7 +120,18 @@ function encodeValidationConfig(mode: number): Buffer {
       createdAt: 1_780_000_000n,
       updatedAt: 1_780_000_200n,
       bump: 255,
-      reserved: new Uint8Array(16),
+      reserved: reservedBytes((reserved) =>
+        getTaskValidationConfigEncoder().encode({
+          task: TASK as never,
+          creator: CREATOR as never,
+          mode,
+          reviewWindowSecs: 86_400n,
+          createdAt: 1_780_000_000n,
+          updatedAt: 1_780_000_200n,
+          bump: 255,
+          reserved,
+        }),
+      ),
     }),
   );
 }
@@ -222,7 +246,23 @@ function encodeModeration(overrides: { status?: number; riskScore?: number; expi
       expiresAt: overrides.expiresAt ?? 1_790_000_000n,
       moderator: WORKER as never,
       bump: 252,
-      reserved: new Uint8Array(16),
+      reserved: reservedBytes((reserved) =>
+        getTaskModerationEncoder().encode({
+          task: TASK as never,
+          creator: CREATOR as never,
+          jobSpecHash: HASH_BYTES,
+          status: overrides.status ?? MODERATION_STATUS_CLEAN,
+          riskScore: overrides.riskScore ?? 12,
+          categoryMask: 0n,
+          policyHash: new Uint8Array(32),
+          scannerHash: new Uint8Array(32),
+          recordedAt: 1_780_002_000n,
+          expiresAt: overrides.expiresAt ?? 1_790_000_000n,
+          moderator: WORKER as never,
+          bump: 252,
+          reserved,
+        }),
+      ),
     }),
   );
 }

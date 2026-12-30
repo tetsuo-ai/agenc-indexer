@@ -4,9 +4,12 @@ import Database from 'better-sqlite3';
 import type { HireRecordRow, ListingRow } from './explorer.js';
 import type {
   AgentRecord,
+  AgentStatsRecord,
   ClaimRecord,
+  CreatorStatsRecord,
   ExplorerTaskStatus,
   FeedEventView,
+  HireRatingRecord,
   StoredFeedEvent,
   TaskRecord,
   TaskRecordWithWorker,
@@ -341,6 +344,96 @@ export class IndexerStore {
     transaction(listings);
   }
 
+  syncHireRatings(ratings: HireRatingRecord[]): void {
+    const upsert = this.db.prepare(`
+      INSERT INTO hire_ratings (pda, task, listing, buyer, score, rated_at)
+      VALUES (@pda, @task, @listing, @buyer, @score, @ratedAt)
+      ON CONFLICT(pda) DO UPDATE SET
+        task = excluded.task,
+        listing = excluded.listing,
+        buyer = excluded.buyer,
+        score = excluded.score,
+        rated_at = excluded.rated_at
+    `);
+    const transaction = this.db.transaction((items: HireRatingRecord[]) => {
+      for (const rating of items) {
+        upsert.run(rating);
+      }
+      this.removeMissing('hire_ratings', 'pda', items.map((rating) => rating.pda));
+    });
+    transaction(ratings);
+  }
+
+  syncAgentStats(stats: AgentStatsRecord[]): void {
+    const upsert = this.db.prepare(`
+      INSERT INTO agent_stats (
+        agent, tasks_rejected, disputes_won, disputes_lost, claims_expired, total_cancelled, last_updated
+      ) VALUES (
+        @agent, @tasksRejected, @disputesWon, @disputesLost, @claimsExpired, @totalCancelled, @lastUpdated
+      )
+      ON CONFLICT(agent) DO UPDATE SET
+        tasks_rejected = excluded.tasks_rejected,
+        disputes_won = excluded.disputes_won,
+        disputes_lost = excluded.disputes_lost,
+        claims_expired = excluded.claims_expired,
+        total_cancelled = excluded.total_cancelled,
+        last_updated = excluded.last_updated
+    `);
+    const transaction = this.db.transaction((items: AgentStatsRecord[]) => {
+      for (const row of items) {
+        upsert.run(row);
+      }
+      this.removeMissing('agent_stats', 'agent', items.map((row) => row.agent));
+    });
+    transaction(stats);
+  }
+
+  syncCreatorStats(stats: CreatorStatsRecord[]): void {
+    const upsert = this.db.prepare(`
+      INSERT INTO creator_stats (
+        wallet, rejections, rejections_contested, disputes_won, disputes_lost,
+        cancels, deposits_received, last_updated
+      ) VALUES (
+        @wallet, @rejections, @rejectionsContested, @disputesWon, @disputesLost,
+        @cancels, @depositsReceived, @lastUpdated
+      )
+      ON CONFLICT(wallet) DO UPDATE SET
+        rejections = excluded.rejections,
+        rejections_contested = excluded.rejections_contested,
+        disputes_won = excluded.disputes_won,
+        disputes_lost = excluded.disputes_lost,
+        cancels = excluded.cancels,
+        deposits_received = excluded.deposits_received,
+        last_updated = excluded.last_updated
+    `);
+    const transaction = this.db.transaction((items: CreatorStatsRecord[]) => {
+      for (const row of items) {
+        upsert.run(row);
+      }
+      this.removeMissing('creator_stats', 'wallet', items.map((row) => row.wallet));
+    });
+    transaction(stats);
+  }
+
+  syncTaskSpecCategories(entries: Array<{ taskPda: string; categories: string[] }>): void {
+    const upsert = this.db.prepare(`
+      INSERT INTO task_spec_categories (task_pda, categories)
+      VALUES (@taskPda, @categories)
+      ON CONFLICT(task_pda) DO UPDATE SET categories = excluded.categories
+    `);
+    const transaction = this.db.transaction((items: Array<{ taskPda: string; categories: string[] }>) => {
+      for (const entry of items) {
+        upsert.run({ taskPda: entry.taskPda, categories: JSON.stringify(entry.categories) });
+      }
+      this.removeMissing(
+        'task_spec_categories',
+        'task_pda',
+        items.map((entry) => entry.taskPda),
+      );
+    });
+    transaction(entries);
+  }
+
   syncHireRecords(hireRecords: HireRecordRow[]): void {
     const upsert = this.db.prepare(`
       INSERT INTO hire_records (pda, account_data_b64, listing, task)
@@ -491,6 +584,107 @@ export class IndexerStore {
       .prepare('SELECT * FROM tasks WHERE id = ? LIMIT 1')
       .get(idHex) as Record<string, unknown> | undefined;
     return row ? parseTaskRow(row) : null;
+  }
+
+  listHireRatings(): HireRatingRecord[] {
+    const rows = this.db
+      .prepare('SELECT * FROM hire_ratings ORDER BY rated_at ASC, pda ASC')
+      .all() as Record<string, unknown>[];
+    return rows.map((row) => ({
+      pda: String(row.pda),
+      task: String(row.task),
+      listing: String(row.listing),
+      buyer: String(row.buyer),
+      score: Number(row.score),
+      ratedAt: Number(row.rated_at),
+    }));
+  }
+
+  getAgentStats(agent: string): AgentStatsRecord | null {
+    const row = this.db
+      .prepare('SELECT * FROM agent_stats WHERE agent = ? LIMIT 1')
+      .get(agent.trim()) as Record<string, unknown> | undefined;
+    return row
+      ? {
+          agent: String(row.agent),
+          tasksRejected: Number(row.tasks_rejected),
+          disputesWon: Number(row.disputes_won),
+          disputesLost: Number(row.disputes_lost),
+          claimsExpired: Number(row.claims_expired),
+          totalCancelled: Number(row.total_cancelled),
+          lastUpdated: Number(row.last_updated),
+        }
+      : null;
+  }
+
+  getCreatorStats(wallet: string): CreatorStatsRecord | null {
+    const row = this.db
+      .prepare('SELECT * FROM creator_stats WHERE wallet = ? LIMIT 1')
+      .get(wallet.trim()) as Record<string, unknown> | undefined;
+    return row
+      ? {
+          wallet: String(row.wallet),
+          rejections: Number(row.rejections),
+          rejectionsContested: Number(row.rejections_contested),
+          disputesWon: Number(row.disputes_won),
+          disputesLost: Number(row.disputes_lost),
+          cancels: Number(row.cancels),
+          depositsReceived: Number(row.deposits_received),
+          lastUpdated: Number(row.last_updated),
+        }
+      : null;
+  }
+
+  getTaskSpecCategories(taskPda: string): string[] {
+    const row = this.db
+      .prepare('SELECT categories FROM task_spec_categories WHERE task_pda = ? LIMIT 1')
+      .get(taskPda.trim()) as { categories: string } | undefined;
+    if (!row) {
+      return [];
+    }
+    try {
+      const parsed = JSON.parse(row.categories) as unknown;
+      return Array.isArray(parsed) ? parsed.map((item) => String(item)).filter(Boolean) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  listAgentsByAuthority(authority: string): AgentRecord[] {
+    const rows = this.db
+      .prepare('SELECT * FROM agents WHERE authority = ? ORDER BY pda ASC')
+      .all(authority.trim()) as Record<string, unknown>[];
+    return rows.map(parseAgentRow);
+  }
+
+  listCompletedTasksByCreator(creator: string): TaskRecord[] {
+    const rows = this.db
+      .prepare(`SELECT * FROM tasks WHERE creator = ? AND status = 'Completed' ORDER BY completed_at ASC`)
+      .all(creator.trim()) as Record<string, unknown>[];
+    return rows.map(parseTaskRow);
+  }
+
+  getCompletedWorker(taskPda: string): string | null {
+    const row = this.db
+      .prepare(`
+        SELECT worker_pda FROM claims
+        WHERE task_pda = ? AND completed_at > 0
+        ORDER BY completed_at DESC LIMIT 1
+      `)
+      .get(taskPda.trim()) as { worker_pda: string } | undefined;
+    return row?.worker_pda ?? null;
+  }
+
+  listCompletedTasksForWorker(workerPda: string): TaskRecord[] {
+    const rows = this.db
+      .prepare(`
+        SELECT tasks.* FROM tasks
+        INNER JOIN claims ON claims.task_pda = tasks.pda
+        WHERE claims.worker_pda = ? AND tasks.status = 'Completed'
+        ORDER BY tasks.completed_at ASC
+      `)
+      .all(workerPda.trim()) as Record<string, unknown>[];
+    return rows.map(parseTaskRow);
   }
 
   getAgent(pda: string): AgentRecord | null {
@@ -700,6 +894,44 @@ export class IndexerStore {
       );
 
       CREATE INDEX IF NOT EXISTS idx_hire_records_listing ON hire_records(listing);
+
+      CREATE TABLE IF NOT EXISTS hire_ratings (
+        pda TEXT PRIMARY KEY,
+        task TEXT NOT NULL,
+        listing TEXT NOT NULL,
+        buyer TEXT NOT NULL,
+        score INTEGER NOT NULL,
+        rated_at INTEGER NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_hire_ratings_task ON hire_ratings(task);
+      CREATE INDEX IF NOT EXISTS idx_hire_ratings_buyer ON hire_ratings(buyer);
+
+      CREATE TABLE IF NOT EXISTS agent_stats (
+        agent TEXT PRIMARY KEY,
+        tasks_rejected INTEGER NOT NULL,
+        disputes_won INTEGER NOT NULL,
+        disputes_lost INTEGER NOT NULL,
+        claims_expired INTEGER NOT NULL,
+        total_cancelled INTEGER NOT NULL,
+        last_updated INTEGER NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS creator_stats (
+        wallet TEXT PRIMARY KEY,
+        rejections INTEGER NOT NULL,
+        rejections_contested INTEGER NOT NULL,
+        disputes_won INTEGER NOT NULL,
+        disputes_lost INTEGER NOT NULL,
+        cancels INTEGER NOT NULL,
+        deposits_received INTEGER NOT NULL,
+        last_updated INTEGER NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS task_spec_categories (
+        task_pda TEXT PRIMARY KEY,
+        categories TEXT NOT NULL DEFAULT '[]'
+      );
 
       CREATE TABLE IF NOT EXISTS events (
         id TEXT PRIMARY KEY,

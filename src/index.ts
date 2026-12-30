@@ -92,7 +92,7 @@ async function refreshSnapshot(reason: string): Promise<void> {
       lastSlot = result.slot;
       currentBackoffMs = BASE_INTERVAL_MS;
       logger.info(
-        `Snapshot refreshed (${reason}): slot=${result.slot} tasks=${result.taskCount} agents=${result.agentCount} claims=${result.claimCount} listings=${result.listingCount} hires=${result.hireRecordCount} newEvents=${result.newEvents.length}`,
+        `Snapshot refreshed (${reason}): slot=${result.slot} tasks=${result.taskCount} agents=${result.agentCount} claims=${result.claimCount} listings=${result.listingCount} hires=${result.hireRecordCount} ratings=${result.hireRatingCount} newEvents=${result.newEvents.length}`,
       );
       for (const event of result.newEvents) {
         const { id: _id, ...view } = event;

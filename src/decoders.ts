@@ -42,6 +42,8 @@ const TASK_VALIDATION_CONFIG_DISCRIMINATOR = Buffer.from([101, 204, 19, 0, 210, 
 const TASK_SUBMISSION_DISCRIMINATOR = Buffer.from([111, 64, 190, 132, 148, 33, 215, 63]);
 const TASK_JOB_SPEC_DISCRIMINATOR = Buffer.from([249, 63, 211, 94, 228, 165, 3, 196]);
 const TASK_MODERATION_DISCRIMINATOR = Buffer.from([170, 214, 132, 159, 229, 119, 11, 43]);
+/** CreatorStats discriminator from the agenc-protocol IDL. SDK 0.12.0 does not export this account. */
+export const CREATOR_STATS_DISCRIMINATOR = Buffer.from([239, 158, 112, 237, 227, 82, 97, 129]);
 
 export const TASK_SUBMISSION_ACCOUNT_SIZE = 273;
 const MAX_MULTIPLE_ACCOUNT_FETCH = 100;
@@ -89,6 +91,17 @@ export type DecodedTaskJobSpec = {
   jobSpecUri: string;
   createdAt: number;
   updatedAt: number;
+};
+
+export type DecodedCreatorStats = {
+  wallet: string;
+  rejections: number;
+  rejectionsContested: number;
+  disputesWon: number;
+  disputesLost: number;
+  cancels: number;
+  depositsReceived: number;
+  lastUpdated: number;
 };
 
 export type DecodedTaskModeration = {
@@ -258,6 +271,48 @@ export function decodeTaskJobSpec(pda: PublicKey, buffer: Buffer): DecodedTaskJo
     jobSpecUri,
     createdAt,
     updatedAt,
+  };
+}
+
+function readU64Number(buffer: Buffer, offset: number): number {
+  return Number(buffer.readBigUInt64LE(offset));
+}
+
+/**
+ * Manual CreatorStats projection. The published revision-5 marketplace SDK
+ * (0.12.0) does not export this account, so the indexer reads the documented
+ * on-chain layout directly and fails closed on discriminator mismatch.
+ */
+export function decodeCreatorStats(pda: PublicKey, buffer: Buffer): DecodedCreatorStats {
+  assertDiscriminator(buffer, CREATOR_STATS_DISCRIMINATOR, 'CreatorStats', pda.toBase58());
+  if (buffer.length < 129) {
+    throw new Error(`CreatorStats ${pda.toBase58()} is shorter than the 129-byte layout`);
+  }
+  let offset = CREATOR_STATS_DISCRIMINATOR.length;
+  const wallet = readPubkey(buffer, offset);
+  offset += 32;
+  const rejections = readU64Number(buffer, offset);
+  offset += 8;
+  const rejectionsContested = readU64Number(buffer, offset);
+  offset += 8;
+  const disputesWon = readU64Number(buffer, offset);
+  offset += 8;
+  const disputesLost = readU64Number(buffer, offset);
+  offset += 8;
+  const cancels = readU64Number(buffer, offset);
+  offset += 8;
+  const depositsReceived = readU64Number(buffer, offset);
+  offset += 8;
+  const lastUpdated = readI64(buffer, offset);
+  return {
+    wallet: wallet.toBase58(),
+    rejections,
+    rejectionsContested,
+    disputesWon,
+    disputesLost,
+    cancels,
+    depositsReceived,
+    lastUpdated,
   };
 }
 

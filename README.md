@@ -57,9 +57,12 @@ The versioned contract lives in [`docs/API.md`](docs/API.md). Highlights:
 
 - Every response carries `X-Agenc-Contract-Version: 1`; changes within a
   major version are additive only.
-- The four SDK-documented explorer endpoints (`/api/explorer/listings`,
+- The SDK-documented explorer endpoints (`/api/explorer/listings`,
   `/api/explorer/listings/:pda`, `/api/explorer/listings/:pda/hires`,
-  `/api/explorer/agents/:pda/track-record`) match api.agenc.ag's envelope:
+  `/api/explorer/agents/:pda/track-record`) match api.agenc.ag's envelope.
+  Phase 1 pair reputation adds fields on track-record plus
+  `/api/explorer/operators/:authority/summary` and
+  `/api/explorer/agents/:pda/qualifications` (see `docs/API.md`):
   `{ success: true, ... }` / `{ success: false, error: { code, message } }`,
   with `accountData` = base64 of the REAL on-chain bytes for byte-true
   client-side decoding.
@@ -73,9 +76,10 @@ The versioned contract lives in [`docs/API.md`](docs/API.md). Highlights:
 ## How it indexes
 
 - Snapshot poll (default 45 s): `getProgramAccounts` for Task /
-  AgentRegistration / TaskClaim / ServiceListing / HireRecord, then targeted
-  `getMultipleAccountsInfo` for TaskJobSpec, TaskModeration (moderator-keyed
-  v2 PDAs + the frozen legacy PDA), TaskValidationConfig, and TaskSubmission.
+  AgentRegistration / TaskClaim / ServiceListing / HireRecord / HireRating /
+  AgentStats / CreatorStats, then targeted `getMultipleAccountsInfo` for
+  TaskJobSpec, TaskModeration (moderator-keyed v2 PDAs + the frozen legacy
+  PDA), TaskValidationConfig, and TaskSubmission.
   Account layouts are decoded with the published `@tetsuo-ai/marketplace-sdk`
   generated client; decoded discriminators are asserted so drift fails closed
   instead of mis-decoding.

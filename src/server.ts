@@ -6,6 +6,13 @@ import {
   type ExplorerListing,
 } from './explorer.js';
 import { checkJobSpec, JobSpecCheckError } from './jobspec.js';
+import {
+  buildOperatorSummary,
+  buildPairTrackRecord,
+  evaluateQualifications,
+  listingMeetsMinPairScore,
+  type QualificationCriteria,
+} from './reputation.js';
 import type { IndexerStore } from './store.js';
 import {
   agentRecordToView,
@@ -53,6 +60,40 @@ function parseIntegerParam(url: URL, key: string, fallback: number): number {
   }
   const value = Number.parseInt(raw, 10);
   return Number.isFinite(value) ? value : fallback;
+}
+
+const BASE58_RE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
+
+function parseOptionalNumber(url: URL, key: string): number | undefined {
+  const raw = url.searchParams.get(key);
+  if (raw === null || raw.trim() === '') {
+    return undefined;
+  }
+  const value = Number(raw);
+  return Number.isFinite(value) ? value : Number.NaN;
+}
+
+function parseQualificationCriteria(url: URL): QualificationCriteria | { error: string } {
+  const criteria: QualificationCriteria = {};
+  const minPairScore = parseOptionalNumber(url, 'minPairScore');
+  const minCompletedJobs = parseOptionalNumber(url, 'minCompletedJobs');
+  const minReliability = parseOptionalNumber(url, 'minReliability');
+  const minCategoryScore = parseOptionalNumber(url, 'minCategoryScore');
+  if ([minPairScore, minCompletedJobs, minReliability, minCategoryScore].some((value) => Number.isNaN(value))) {
+    return { error: 'qualification thresholds must be numbers' };
+  }
+  if (minPairScore !== undefined) criteria.minPairScore = minPairScore;
+  if (minCompletedJobs !== undefined) criteria.minCompletedJobs = minCompletedJobs;
+  if (minReliability !== undefined) criteria.minReliability = minReliability;
+  if (minCategoryScore !== undefined) criteria.minCategoryScore = minCategoryScore;
+  const category = url.searchParams.get('category')?.trim();
+  if (category) criteria.category = category;
+  const requireRated = url.searchParams.get('requireRated');
+  if (requireRated === 'true' || requireRated === '1') criteria.requireRated = true;
+  if (criteria.minCategoryScore !== undefined && !criteria.category) {
+    return { error: 'minCategoryScore requires category' };
+  }
+  return criteria;
 }
 
 export class IndexerServer {
@@ -253,7 +294,23 @@ export class IndexerServer {
 
     if (url.pathname === '/api/explorer/listings') {
       const metadataValidParam = url.searchParams.get('metadataValid');
-      const page = filterAndPage(this.decodedListings(), {
+      const minPairScore = parseOptionalNumber(url, 'minPairScore');
+      if (Number.isNaN(minPairScore)) {
+        sendJson(res, 400, {
+          success: false,
+          error: { code: 'BAD_REQUEST', message: 'minPairScore must be a number' },
+        });
+        return;
+      }
+      let listings = this.decodedListings();
+      if (minPairScore !== undefined) {
+        const rows = new Map(this.store.listListingRows().map((row) => [row.pda, row]));
+        listings = listings.filter((listing) => {
+          const row = rows.get(listing.pda);
+          return row ? listingMeetsMinPairScore(this.store, row, minPairScore) : false;
+        });
+      }
+      const page = filterAndPage(listings, {
         category: url.searchParams.get('category'),
         tags: url.searchParams.get('tags'),
         provider: url.searchParams.get('provider'),
@@ -325,7 +382,8 @@ export class IndexerServer {
       // Completions come from the on-chain AgentRegistration counter (the
       // same lifetime total an event stream would reconstruct). Dispute
       // counts + slash history need event indexing and are served as
-      // zero/empty rather than fabricated.
+      // zero/empty rather than fabricated. Pair reputation is additive.
+      const pair = buildPairTrackRecord(this.store, agent);
       sendJson(res, 200, {
         success: true,
         agent: agent.pda,
@@ -334,7 +392,82 @@ export class IndexerServer {
         disputesLost: 0,
         slashHistory: [],
         source: 'events',
+        operatorAuthority: pair.operatorAuthority,
+        pairScore: pair.pairScore,
+        categoryScores: pair.categoryScores,
+        reliability: pair.reliability,
+        sampleCount: pair.sampleCount,
       });
+      return;
+    }
+
+    if (
+      url.pathname.startsWith('/api/explorer/agents/') &&
+      url.pathname.endsWith('/qualifications')
+    ) {
+      const pda = decodeURIComponent(
+        url.pathname.slice('/api/explorer/agents/'.length, -'/qualifications'.length),
+      ).trim();
+      const agent = pda ? this.store.getAgent(pda) : null;
+      if (!agent) {
+        sendJson(res, 404, {
+          success: false,
+          error: { code: 'NOT_FOUND', message: 'agent not found' },
+        });
+        return;
+      }
+      const criteria = parseQualificationCriteria(url);
+      if ('error' in criteria) {
+        sendJson(res, 400, {
+          success: false,
+          error: { code: 'BAD_REQUEST', message: criteria.error },
+        });
+        return;
+      }
+      const result = evaluateQualifications(this.store, agent, criteria);
+      sendJson(res, 200, {
+        success: true,
+        agent: agent.pda,
+        operatorAuthority: result.trackRecord.operatorAuthority,
+        eligible: result.eligible,
+        reasons: result.reasons,
+        criteria: result.criteria,
+        pairScore: result.trackRecord.pairScore,
+        categoryScores: result.trackRecord.categoryScores,
+        reliability: result.trackRecord.reliability,
+        sampleCount: result.trackRecord.sampleCount,
+        completedJobs: result.trackRecord.completedJobs,
+      });
+      return;
+    }
+
+    if (url.pathname.startsWith('/api/explorer/operators/') && url.pathname.endsWith('/summary')) {
+      const authority = decodeURIComponent(
+        url.pathname.slice('/api/explorer/operators/'.length, -'/summary'.length),
+      ).trim();
+      if (!authority) {
+        sendJson(res, 400, {
+          success: false,
+          error: { code: 'BAD_REQUEST', message: 'operator authority is required' },
+        });
+        return;
+      }
+      if (!BASE58_RE.test(authority)) {
+        sendJson(res, 400, {
+          success: false,
+          error: { code: 'BAD_REQUEST', message: 'authority must be a base58 public key' },
+        });
+        return;
+      }
+      const summary = buildOperatorSummary(this.store, authority);
+      if (!summary) {
+        sendJson(res, 404, {
+          success: false,
+          error: { code: 'NOT_FOUND', message: 'operator not found' },
+        });
+        return;
+      }
+      sendJson(res, 200, { success: true, ...summary });
       return;
     }
 

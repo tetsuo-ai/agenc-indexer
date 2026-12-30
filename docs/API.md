@@ -29,7 +29,12 @@ differences are listed at the bottom, honestly.
   `slot`/`signature`, track-record dispute counts) rather than fabricated.
 - Unix timestamps are seconds.
 
-## The four SDK-documented explorer endpoints
+## Explorer endpoints
+
+The original four SDK-documented explorer endpoints remain. Phase 1 of
+[tetsuo-ai/AgenC#1586](https://github.com/tetsuo-ai/AgenC/issues/1586) adds
+pair reputation as **additive** fields and two new routes. Existing response
+fields are unchanged.
 
 These are the endpoints `@tetsuo-ai/marketplace-sdk`'s `createIndexerClient`
 documents, in the house envelope: success is `{ "success": true, ... }`,
@@ -42,7 +47,9 @@ Filtered, paged service listings → `{ success, page, pageSize, total, items }`
 Query: `category`, `tags` (CSV, listing must carry EVERY tag), `provider`
 (agent PDA), `state` (numeric `ListingState` or PascalCase name),
 `metadataValid` (default `true` — only spec-conforming listings are listed),
-`page` (default 1), `pageSize` (default 50, max 100).
+`minPairScore` (optional; keep listings whose provider agent has a
+**rated** pair score ≥ this value), `page` (default 1), `pageSize`
+(default 50, max 100).
 
 Each item: `{ pda, accountData, decoded, metadataValid, metadataIssues,
 lastSlot, lastSignature }` where `decoded` is the display projection
@@ -74,10 +81,88 @@ service (see divergences) — per the contract, absence means UNKNOWN, never
 ### `GET /api/explorer/agents/:pda/track-record`
 
 → `{ success, agent, completions, disputesInitiated, disputesLost,
-slashHistory, source }`. Completions come from the on-chain
+slashHistory, source, operatorAuthority, pairScore, categoryScores,
+reliability, sampleCount }`. Completions come from the on-chain
 `AgentRegistration.tasks_completed` counter (the same lifetime total an event
 stream would reconstruct). Dispute counts and slash history need event
 indexing and are served as zero/empty rather than fabricated.
+
+Additive Phase 1 fields:
+
+- `operatorAuthority` — current `AgentRegistration.authority` (pair identity
+  is `(agent PDA, operator authority)`).
+- `pairScore` — `{ status, score, bayesianScore, display, sampleCount,
+  distinctBuyers, weightedVolume }`. `status` is `rated` only after ≥ 3
+  HireRating samples from ≥ 2 distinct buyers; otherwise `score` is `null`
+  and `display` is `unrated n/3`. `bayesianScore` always includes the
+  prior (`m = 3.5`, `C = 5`) so a new pair is never `0.0`.
+- `categoryScores` — map of category → the same score shape. Filled only
+  when a category is actually present: `ServiceListing.category` on the
+  rated hire, or hash-matched TaskJobSpec JSON `category` /
+  `categories` / `skillCategories`. Empty object when no category data
+  exists.
+- `reliability` — `{ score, completedJobs, disputesLost, claimsExpired,
+  tasksRejected, disputeLossRate, expireRate, rejectRate }` from settled
+  jobs + `AgentStats`.
+- `sampleCount` — number of HireRating rows attributed to the pair.
+
+### `GET /api/explorer/operators/:authority/summary`
+
+Cross-agent rollup for one operator authority → `{ success, authority,
+agentCount, agents, pairScore, categoryScores, reliability, sampleCount,
+completedJobs }`. 404 `NOT_FOUND` when no indexed agent currently has that
+authority; 400 when the authority is not base58.
+
+### `GET /api/explorer/agents/:pda/qualifications`
+
+Soft eligibility against optional query criteria (Phase 1–2 claim gating is
+indexer-side only; `claim_task` is unchanged):
+
+Query: `minPairScore`, `minCompletedJobs`, `minReliability`, `category`,
+`minCategoryScore` (requires `category`), `requireRated=true`.
+
+→ `{ success, agent, operatorAuthority, eligible, reasons, criteria,
+pairScore, categoryScores, reliability, sampleCount, completedJobs }`.
+
+## Pair scoring math (Phase 1, off-chain)
+
+Indexed inputs: settled Task (SOL and SPL), TaskClaim, HireRecord,
+HireRating, ServiceListing, AgentRegistration, AgentStats, CreatorStats,
+and TaskJobSpec URI/hash.
+
+```
+w_val(i)  = ln(1 + V_i / 5)
+w_time(i) = 2 ^ (-dt_days / 120)
+w_rater   ∈ [0.25, 1.0] from buyer history + CreatorStats
+w_repeat  = 0.25 after 3 ratings from the same (buyer, worker) in 30 days
+w_i       = w_val * w_time * w_rater * w_repeat
+score     = (5 * 3.5 + Σ w_i s_i) / (5 + Σ w_i)
+```
+
+USD value: USDC mint `EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v` uses
+6-decimal base units. SOL uses `SOL_USD_PRICE` (default `150`) because this
+indexer has no price oracle. Unknown SPL mints use the $5 reference unit.
+
+### Data gaps (honest)
+
+- Open tasks still cannot be rated on-chain (`rate_hire` requires a
+  HireRecord). Unrated completions count toward `completedJobs` and
+  reliability, not toward the star score.
+- HireRating is a single 1–5 listing-hire score. There is no on-chain
+  per-category rating until Phase 2 `TaskRating`.
+- TaskJobSpec stores only URI + hash. Category tags appear only when the
+  hosted payload names them and the canonical hash matches.
+- Pair scores follow the agent's **current** authority. HireRating does
+  not store historical operator, so an authority change cannot freeze the
+  old pair the way the issue describes.
+- Closed TaskClaim accounts drop the worker join; listing-hire ratings
+  fall back to `ServiceListing.providerAgent`.
+- `@tetsuo-ai/marketplace-sdk@0.12.0` exports HireRating and AgentStats
+  but not CreatorStats; CreatorStats is decoded from the documented
+  129-byte layout.
+- SkillRegistration / SkillRating are a separate purchasable-skill
+  marketplace, not task skill categories, and are not mixed into pair
+  scores.
 
 ## Read-model endpoints (the marketplace board contract)
 

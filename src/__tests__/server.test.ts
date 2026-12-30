@@ -581,15 +581,19 @@ test('GET /api/explorer/agents/:pda/track-record serves counters and 404s unknow
 
     const found = await getJson(base, '/api/explorer/agents/AGENT1/track-record');
     assert.equal(found.status, 200);
-    assert.deepEqual(found.body, {
-      success: true,
-      agent: 'AGENT1',
-      completions: 12,
-      disputesInitiated: 0,
-      disputesLost: 0,
-      slashHistory: [],
-      source: 'events',
-    });
+    assert.equal(found.body.success, true);
+    assert.equal(found.body.agent, 'AGENT1');
+    assert.equal(found.body.completions, 12);
+    assert.equal(found.body.disputesInitiated, 0);
+    assert.equal(found.body.disputesLost, 0);
+    assert.deepEqual(found.body.slashHistory, []);
+    assert.equal(found.body.source, 'events');
+    assert.equal(found.body.operatorAuthority, AUTHORITY);
+    assert.equal(found.body.sampleCount, 0);
+    assert.equal(found.body.pairScore.status, 'unrated');
+    assert.equal(found.body.pairScore.display, 'unrated 0/3');
+    assert.deepEqual(found.body.categoryScores, {});
+    assert.equal(found.body.reliability.completedJobs, 12);
 
     const missing = await getJson(base, '/api/explorer/agents/UNKNOWN/track-record');
     assert.equal(missing.status, 404);

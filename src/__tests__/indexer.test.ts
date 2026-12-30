@@ -5,11 +5,13 @@ import { PublicKey } from '@solana/web3.js';
 import bs58 from 'bs58';
 import {
   AGENT_REGISTRATION_DISCRIMINATOR,
+  AGENT_STATS_DISCRIMINATOR,
   AgentStatus,
   DependencyType,
   getAgentRegistrationEncoder,
   getTaskClaimEncoder,
   getTaskEncoder,
+  HIRE_RATING_DISCRIMINATOR,
   HIRE_RECORD_DISCRIMINATOR,
   SERVICE_LISTING_DISCRIMINATOR,
   TASK_CLAIM_DISCRIMINATOR,
@@ -17,6 +19,7 @@ import {
   TaskStatus,
   TaskType,
 } from '@tetsuo-ai/marketplace-sdk';
+import { CREATOR_STATS_DISCRIMINATOR } from '../decoders.js';
 import { SnapshotIndexer } from '../indexer.js';
 import { IndexerStore } from '../store.js';
 
@@ -158,6 +161,9 @@ class MockConnection {
     }
     if (memcmp.bytes === discriminatorBase58(SERVICE_LISTING_DISCRIMINATOR)) return [];
     if (memcmp.bytes === discriminatorBase58(HIRE_RECORD_DISCRIMINATOR)) return [];
+    if (memcmp.bytes === discriminatorBase58(HIRE_RATING_DISCRIMINATOR)) return [];
+    if (memcmp.bytes === discriminatorBase58(AGENT_STATS_DISCRIMINATOR)) return [];
+    if (memcmp.bytes === discriminatorBase58(CREATOR_STATS_DISCRIMINATOR)) return [];
     throw new Error(`Unexpected discriminator filter: ${memcmp.bytes}`);
   }
 
@@ -218,6 +224,9 @@ test('revision-5 SDK decoders populate the snapshot read model', async () => {
         discriminatorBase58(TASK_CLAIM_DISCRIMINATOR),
         discriminatorBase58(SERVICE_LISTING_DISCRIMINATOR),
         discriminatorBase58(HIRE_RECORD_DISCRIMINATOR),
+        discriminatorBase58(HIRE_RATING_DISCRIMINATOR),
+        discriminatorBase58(AGENT_STATS_DISCRIMINATOR),
+        discriminatorBase58(CREATOR_STATS_DISCRIMINATOR),
       ]),
     );
   } finally {

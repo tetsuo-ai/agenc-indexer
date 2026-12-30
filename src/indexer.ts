@@ -1,23 +1,31 @@
-import type { Connection, PublicKey } from '@solana/web3.js';
+import { PublicKey, type Connection } from '@solana/web3.js';
 import bs58 from 'bs58';
 import {
   AGENT_REGISTRATION_DISCRIMINATOR,
+  AGENT_STATS_DISCRIMINATOR,
   AgentStatus,
+  getAgentStatsDecoder,
+  getHireRatingDecoder,
   getServiceListingDecoder,
   getAgentRegistrationDecoder,
   getTaskClaimDecoder,
   getTaskDecoder,
+  HIRE_RATING_DISCRIMINATOR,
   HIRE_RECORD_DISCRIMINATOR,
   SERVICE_LISTING_DISCRIMINATOR,
   TASK_CLAIM_DISCRIMINATOR,
   TASK_DISCRIMINATOR,
   type AgentRegistration,
+  type AgentStats,
+  type HireRating,
   type Task as SdkTask,
   type TaskClaim,
 } from '@tetsuo-ai/marketplace-sdk';
 import { decodeHireRecordKeys, type HireRecordRow, type ListingRow } from './explorer.js';
 import { ListingMetadataResolver } from './listing-metadata.js';
 import {
+  CREATOR_STATS_DISCRIMINATOR,
+  decodeCreatorStats,
   decodeTaskJobSpec,
   decodeTaskModeration,
   decodeTaskSubmission,
@@ -36,10 +44,14 @@ import {
 } from './decoders.js';
 import type { IndexerStore } from './store.js';
 import { decodeOnChainText } from './text.js';
+import { resolveTaskSpecCategories } from './spec-categories.js';
 import type {
   AgentRecord,
+  AgentStatsRecord,
   ClaimRecord,
+  CreatorStatsRecord,
   ExplorerTaskStatus,
+  HireRatingRecord,
   StoredFeedEvent,
   TaskRecord,
 } from './types.js';
@@ -57,6 +69,9 @@ export type SnapshotResult = {
   claimCount: number;
   listingCount: number;
   hireRecordCount: number;
+  hireRatingCount: number;
+  agentStatsCount: number;
+  creatorStatsCount: number;
   newEvents: StoredFeedEvent[];
 };
 
@@ -347,12 +362,20 @@ export class SnapshotIndexer {
     // byte-true (base64 of the on-chain bytes) for the /api/explorer routes.
     const listings = await this.fetchListingRows(slot);
     const hireRecords = await this.fetchHireRecordRows();
+    const hireRatings = await this.fetchHireRatings();
+    const agentStats = await this.fetchAgentStats();
+    const creatorStats = await this.fetchCreatorStats();
+    const specCategories = await this.fetchTaskSpecCategories(tasks);
 
     this.store.syncTasks(tasks);
     this.store.syncAgents(agents);
     this.store.syncClaims(claims);
     this.store.syncListings(listings);
     this.store.syncHireRecords(hireRecords);
+    this.store.syncHireRatings(hireRatings);
+    this.store.syncAgentStats(agentStats);
+    this.store.syncCreatorStats(creatorStats);
+    this.store.syncTaskSpecCategories(specCategories);
 
     const newEvents = this.deriveFeedEvents(tasks, agents, claims, nowUnix);
     this.store.pruneEvents(this.eventStoreLimit);
@@ -364,6 +387,9 @@ export class SnapshotIndexer {
       claimCount: claims.length,
       listingCount: listings.length,
       hireRecordCount: hireRecords.length,
+      hireRatingCount: hireRatings.length,
+      agentStatsCount: agentStats.length,
+      creatorStatsCount: creatorStats.length,
       newEvents,
     };
   }
@@ -432,6 +458,86 @@ export class SnapshotIndexer {
       });
     }
     return rows;
+  }
+
+  private async fetchHireRatings(): Promise<HireRatingRecord[]> {
+    const accounts = await this.fetchDecodedAccounts<HireRating>(
+      HIRE_RATING_DISCRIMINATOR,
+      getHireRatingDecoder(),
+      'HireRating',
+    );
+    const rows: HireRatingRecord[] = [];
+    for (const { publicKey, account } of accounts) {
+      const score = Number(account.score);
+      if (!Number.isInteger(score) || score < 1 || score > 5) {
+        this.logger.warn(`Skipping HireRating ${publicKey.toBase58()} with out-of-range score`);
+        continue;
+      }
+      rows.push({
+        pda: publicKey.toBase58(),
+        task: String(account.task),
+        listing: String(account.listing),
+        buyer: String(account.buyer),
+        score,
+        ratedAt: toEpochSeconds(account.ratedAt),
+      });
+    }
+    return rows;
+  }
+
+  private async fetchAgentStats(): Promise<AgentStatsRecord[]> {
+    const accounts = await this.fetchDecodedAccounts<AgentStats>(
+      AGENT_STATS_DISCRIMINATOR,
+      getAgentStatsDecoder(),
+      'AgentStats',
+    );
+    return accounts.map(({ account }) => ({
+      agent: String(account.agent),
+      tasksRejected: Number(account.tasksRejected),
+      disputesWon: Number(account.disputesWon),
+      disputesLost: Number(account.disputesLost),
+      claimsExpired: Number(account.claimsExpired),
+      totalCancelled: Number(account.totalCancelled),
+      lastUpdated: toEpochSeconds(account.lastUpdated),
+    }));
+  }
+
+  private async fetchCreatorStats(): Promise<CreatorStatsRecord[]> {
+    const rawAccounts = await this.fetchRawAccountsByDiscriminator(CREATOR_STATS_DISCRIMINATOR);
+    const rows: CreatorStatsRecord[] = [];
+    for (const account of rawAccounts) {
+      try {
+        const decoded = decodeCreatorStats(new PublicKey(account.pda), account.data);
+        rows.push(decoded);
+      } catch (error) {
+        this.logger.warn(
+          `Skipping undecodable CreatorStats ${account.pda}: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+    }
+    return rows;
+  }
+
+  private async fetchTaskSpecCategories(
+    tasks: TaskRecord[],
+  ): Promise<Array<{ taskPda: string; categories: string[] }>> {
+    if (!this.metadataResolver) {
+      return [];
+    }
+    const entries: Array<{ taskPda: string; categories: string[] }> = [];
+    for (const task of tasks) {
+      if (!task.jobSpecUri || !task.jobSpecHashHex) {
+        continue;
+      }
+      const categories = await resolveTaskSpecCategories({
+        specUri: task.jobSpecUri,
+        specHashHex: task.jobSpecHashHex,
+      });
+      if (categories.length) {
+        entries.push({ taskPda: task.pda, categories });
+      }
+    }
+    return entries;
   }
 
   /** HireRecord rows for /api/explorer/listings/:pda/hires. */

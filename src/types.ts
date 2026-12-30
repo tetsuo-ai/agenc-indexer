@@ -185,6 +185,36 @@ export type ClaimRecord = {
   completedAt: number;
 };
 
+export type HireRatingRecord = {
+  pda: string;
+  task: string;
+  listing: string;
+  buyer: string;
+  score: number;
+  ratedAt: number;
+};
+
+export type AgentStatsRecord = {
+  agent: string;
+  tasksRejected: number;
+  disputesWon: number;
+  disputesLost: number;
+  claimsExpired: number;
+  totalCancelled: number;
+  lastUpdated: number;
+};
+
+export type CreatorStatsRecord = {
+  wallet: string;
+  rejections: number;
+  rejectionsContested: number;
+  disputesWon: number;
+  disputesLost: number;
+  cancels: number;
+  depositsReceived: number;
+  lastUpdated: number;
+};
+
 export type StoredFeedEvent = FeedEventView & {
   /** Deterministic id, used for idempotent insert + replay dedupe. */
   id: string;
